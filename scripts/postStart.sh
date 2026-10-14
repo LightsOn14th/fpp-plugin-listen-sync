@@ -12,8 +12,16 @@ LOG_FILE="${LOGDIR}/plugin-fpp-plugin-listen-sync.log"
 
 mkdir -p "${DATA_DIR}"
 
-if [ -f "${PID_FILE}" ] && kill -0 "$(cat "${PID_FILE}")" 2>/dev/null; then
-    exit 0
+# The pid file survives reboots, and after one its number can belong to an
+# unrelated process. Only trust it when that process is our runner.
+if [ -f "${PID_FILE}" ]; then
+    PID=$(cat "${PID_FILE}")
+
+    if [ -n "${PID}" ] && grep -qa "listen_sync_run.sh" "/proc/${PID}/cmdline" 2>/dev/null; then
+        exit 0
+    fi
+
+    rm -f "${PID_FILE}"
 fi
 
 # setsid gives the runner its own process group so preStop.sh can stop the

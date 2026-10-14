@@ -9,3 +9,4 @@
 * BUG: Settings - Skip playlist lookups and uploads while the plugin is disabled.
 * BUG: Stability - Move all networking (relay WebSocket, playlist lookups, uploads) out of fppd into a separate daemon process that restarts itself, so a network, TLS or HTTP error can no longer abort fppd. The part inside fppd only sends local UDP datagrams and starts no threads.
 * BUG: Media - Send a plugin User-Agent on HTTP requests, since Cloudflare blocks the default Python one with a 403 (error 1010) and uploads failed.
+* BUG: Daemon - Start the daemon after a reboot even when the saved pid now belongs to another process, and never signal a process that is not the Listen Sync runner.
