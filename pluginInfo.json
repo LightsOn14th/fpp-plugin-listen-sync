@@ -9,7 +9,7 @@
     "allowUpdates": 1,
     "releaseNotesStyle": "gitHistory",
     "privacy": {
-        "summary": "Sends the current song name and playback position, and copies of the audio files in the Music folder, to the relay address you enter. Keeps nothing about anyone.",
+        "summary": "Sends the current song name and playback position, and copies of the audio files in the Music folder, to the relay address you enter. When the microphone is turned on, it also sends speech from the mixer USB input. Keeps nothing about anyone.",
         "sends": [
             {
                 "to": "the relay address you enter",
@@ -22,10 +22,18 @@
                 "what": "audio files from the FPP Music folder",
                 "why": "so listeners can download the audio before it plays",
                 "alwaysOn": false
+            },
+            {
+                "to": "the relay address you enter",
+                "what": "live audio from the mixer USB input (the show microphone), only while someone is speaking",
+                "why": "so listeners hear announcements made on the microphone",
+                "alwaysOn": false
             }
         ],
         "collects": [],
-        "sensors": [],
+        "sensors": [
+            "microphone (mixer USB audio input), only when turned on in the plugin settings"
+        ],
         "remoteAccess": "none",
         "systemChanges": [],
         "closedCode": false,

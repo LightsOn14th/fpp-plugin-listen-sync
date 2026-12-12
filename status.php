@@ -65,6 +65,60 @@ $pluginName = 'fpp-plugin-listen-sync';
                 </div>
             </div>
         </div>
+
+        <div class="col-12">
+            <div class="card">
+                <div class="card-header">Microphone</div>
+                <div class="card-body">
+                    <div class="row g-3">
+                        <div class="col-12 col-lg-6">
+                            <dl class="row mb-0">
+                                <dt class="col-5">Capture</dt>
+                                <dd class="col-7" id="lsMicState">-</dd>
+                                <dt class="col-5">Input level</dt>
+                                <dd class="col-7" id="lsMicLevel">-</dd>
+                                <dt class="col-5">Sending</dt>
+                                <dd class="col-7" id="lsMicLive">-</dd>
+                                <dt class="col-5">Packets</dt>
+                                <dd class="col-7" id="lsMicPackets">-</dd>
+                                <dt class="col-5">Last error</dt>
+                                <dd class="col-7 text-break" id="lsMicError">-</dd>
+                            </dl>
+                        </div>
+                        <div class="col-12 col-lg-6">
+                            <div class="mb-3">
+                                <?php PrintSettingCheckbox('Microphone', 'ListenSyncMicEnabled', 0, 0, '1', '0', $pluginName, '', 0); ?>
+                                <label class="form-label">Send the microphone to listeners while someone is speaking</label>
+                            </div>
+
+                            <div class="mb-3">
+                                <label class="form-label" for="ListenSyncMicDevice">Capture device</label>
+                                <div>
+                                    <?php PrintSettingTextSaved('ListenSyncMicDevice', 0, 0, 128, 32, $pluginName, 'plughw:CARD=CODEC,DEV=0'); ?>
+                                </div>
+                                <div class="form-text">ALSA device of the mixer USB input. With the mixer LINE/USB "TO" button set to PHONES, this input carries the microphone only.</div>
+                            </div>
+
+                            <div class="mb-3">
+                                <label class="form-label" for="ListenSyncMicThreshold">Speech threshold (dBFS)</label>
+                                <div>
+                                    <?php PrintSettingTextSaved('ListenSyncMicThreshold', 0, 0, 6, 6, $pluginName, '-50'); ?>
+                                </div>
+                                <div class="form-text">Sending starts when the input level stays above this, and stops 1.5 s after it drops below.</div>
+                            </div>
+
+                            <div class="mb-1">
+                                <label class="form-label" for="ListenSyncMicGain">Gain (dB)</label>
+                                <div>
+                                    <?php PrintSettingTextSaved('ListenSyncMicGain', 0, 0, 6, 6, $pluginName, '10'); ?>
+                                </div>
+                                <div class="form-text">Added before encoding, with a limiter to prevent clipping.</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
     </div>
 </div>
 
@@ -100,6 +154,14 @@ $pluginName = 'fpp-plugin-listen-sync';
 
         text( 'lsUpload', uploadText );
         text( 'lsTokenState', status.tokenSet ? 'A token is saved.' : 'No token saved.' );
+
+        var mic = status.mic || null;
+
+        text( 'lsMicState', ! mic ? '-' : ( mic.enabled ? mic.state : 'off' ) );
+        text( 'lsMicLevel', mic && mic.levelDb !== null && mic.levelDb !== undefined ? mic.levelDb.toFixed( 1 ) + ' dBFS (threshold ' + mic.thresholdDb + ')' : '-' );
+        text( 'lsMicLive', mic && mic.live ? 'Yes' : 'No' );
+        text( 'lsMicPackets', mic ? mic.sent + ' sent, ' + mic.dropped + ' dropped' : '-' );
+        text( 'lsMicError', mic && mic.error ? mic.error : '-' );
         document.getElementById( 'lsMultiSyncWarning' ).classList.toggle( 'd-none', status.multiSyncEnabled );
     }
 

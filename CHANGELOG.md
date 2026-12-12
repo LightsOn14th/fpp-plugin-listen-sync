@@ -1,6 +1,8 @@
 # Changelog
 
 ## [NEXT_VERSION] - [UNRELEASED]
+* FEA: Microphone - Capture the mixer USB input with ffmpeg, detect speech with a level gate (threshold, 1.5 s hold, 300 ms pre-roll), encode it to Opus with the system libopus, and send it to the relay as binary packets stamped on the relay clock. Off until turned on in the plugin settings.
+* ENH: Status page - Add a Microphone section with capture state, input level, sending state, packet counts and settings for device, threshold and gain.
 * FEA: Sync - Send the FPP playback position from MultiSync to the Listen Sync relay over an outbound WebSocket, stamped on the relay clock with an NTP-style offset.
 * FEA: Playlist - Send the audio files of the running playlist so listeners can download the next song early.
 * FEA: Media - Upload new and changed audio files from the Music folder to the relay, checked on connect and every 15 minutes.

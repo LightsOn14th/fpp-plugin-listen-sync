@@ -10,6 +10,8 @@ The small C++ part inside fppd sends position datagrams to 127.0.0.1:39117
   relay clock, using an NTP-style offset measured with pings;
 - looks up the media files of the running playlist through the local FPP API;
 - uploads new or changed audio files from the Music folder to the relay;
+- when the microphone is turned on, captures the mixer's USB input and sends
+  speech to the relay as Opus packets (see listen_sync_mic.py);
 - writes a status file the plugin page reads.
 
 Started by scripts/postStart.sh through scripts/listen_sync_run.sh, which
@@ -30,6 +32,8 @@ import urllib.request
 
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
+
+import listen_sync_mic as mic
 
 PLUGIN = 'fpp-plugin-listen-sync'
 MEDIA_DIR = os.environ.get('MEDIADIR', '/home/fpp/media')
@@ -57,6 +61,12 @@ UPLOAD_INTERVAL_S = 15 * 60
 POSITION_STALE_S = 3.0
 LOCAL_TIMEOUT_S = 15
 RELAY_TIMEOUT_S = 300
+
+# Voice packets older than this when they could be sent are dropped: they
+# would arrive too late to be heard in time.
+VOICE_STALE_MS = 2000
+VOICE_QUEUE_SIZE = 100
+MIC_RESTART_S = 5
 
 log = logging.getLogger('listen-sync')
 
@@ -90,7 +100,24 @@ def read_settings():
         'enabled': values.get('ListenSyncEnabled', '1') != '0',
         'upload_media': values.get('ListenSyncUploadMedia', '1') != '0',
         'relay_url': relay,
+        # The microphone is off until it is turned on on the plugin page.
+        'mic_enabled': values.get('ListenSyncMicEnabled', '0') == '1',
+        'mic_device': (values.get('ListenSyncMicDevice') or mic.DEFAULT_DEVICE).strip(),
+        'mic_threshold_db': to_float(values.get('ListenSyncMicThreshold'), mic.DEFAULT_THRESHOLD_DB, -90, 0),
+        'mic_gain_db': to_float(values.get('ListenSyncMicGain'), mic.DEFAULT_GAIN_DB, -20, 40),
     }
+
+
+def to_float(value, default, low, high):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+
+    if not math.isfinite(number):
+        return default
+
+    return min(high, max(low, number))
 
 
 def read_token():
@@ -166,6 +193,10 @@ class State:
         self.upload = {'state': 'idle', 'done': 0, 'total': 0, 'error': '', 'lastRun': 0}
         self.settings = read_settings()
         self.token = read_token()
+        self.mic = None
+        self.mic_error = ''
+        self.voice_sent = 0
+        self.voice_dropped = 0
 
     def snapshot(self):
         with self.lock:
@@ -184,8 +215,26 @@ class State:
                 'playlist': self.playlist_name,
                 'playlistItems': len(self.playlist_items),
                 'upload': dict(self.upload),
+                'mic': self.mic_snapshot(),
                 'updated': int(time.time()),
             }
+
+    def mic_snapshot(self):
+        settings = self.settings
+        capture = self.mic.snapshot() if self.mic else None
+
+        return {
+            'enabled': settings['mic_enabled'],
+            'device': settings['mic_device'],
+            'thresholdDb': settings['mic_threshold_db'],
+            'gainDb': settings['mic_gain_db'],
+            'state': capture['state'] if capture else ('off' if not settings['mic_enabled'] else 'starting'),
+            'error': (capture['error'] if capture else '') or self.mic_error,
+            'levelDb': capture['levelDb'] if capture else None,
+            'live': capture['live'] if capture else False,
+            'sent': self.voice_sent,
+            'dropped': self.voice_dropped,
+        }
 
     def position_now(self):
         return self.pos + (monotonic_ms() - self.stamp_ms) / 1000
@@ -201,6 +250,8 @@ class Daemon:
         self.reconnect = asyncio.Event()
         self.upload_lock = threading.Lock()
         self.upload_wanted = asyncio.Event()
+        self.voice_queue = asyncio.Queue(maxsize=VOICE_QUEUE_SIZE)
+        self.loop = None
 
     # -- datagrams from fppd ----------------------------------------------------
 
@@ -331,6 +382,7 @@ class Daemon:
             asyncio.create_task(self.pinger()),
             asyncio.create_task(self.sampler()),
             asyncio.create_task(self.heartbeat()),
+            asyncio.create_task(self.voice_sender(socket)),
             asyncio.create_task(self.reconnect.wait()),
         ]
 
@@ -425,6 +477,86 @@ class Daemon:
                 sent_stop_for = file
                 await self.send({'type': 'media', 'state': 'stopped', 'file': file, 'pos': 0, 'at': 0})
 
+    async def voice_sender(self, socket):
+        """Send queued microphone packets, stamped on the relay clock."""
+        while True:
+            local_ms, flags, seq, frames = await self.voice_queue.get()
+
+            with self.state.lock:
+                ready = self.state.clock.ready()
+                offset = self.state.clock.offset()
+
+            if not ready or monotonic_ms() - local_ms > VOICE_STALE_MS:
+                with self.state.lock:
+                    self.state.voice_dropped += 1
+
+                continue
+
+            try:
+                await socket.send(mic.pack_voice_packet(flags, seq, local_ms + offset, frames))
+            except Exception as error:  # noqa: BLE001 - the session loop handles the reconnect
+                log.debug('voice send failed: %s', error)
+                continue
+
+            with self.state.lock:
+                self.state.voice_sent += 1
+
+    def queue_voice(self, local_ms, flags, seq, frames):
+        """Called from the capture thread."""
+        loop = self.loop
+
+        if loop is None:
+            return
+
+        def put():
+            try:
+                self.voice_queue.put_nowait((local_ms, flags, seq, frames))
+            except asyncio.QueueFull:
+                with self.state.lock:
+                    self.state.voice_dropped += 1
+
+        loop.call_soon_threadsafe(put)
+
+    async def mic_loop(self):
+        """Run the microphone capture while it is turned on, restarting it after
+        a failure or a settings change."""
+        running_with = None
+
+        while True:
+            settings = self.state.settings
+            wanted = (settings['mic_device'], settings['mic_threshold_db'], settings['mic_gain_db']) if settings['enabled'] and settings['mic_enabled'] else None
+            capture = self.state.mic
+
+            if capture and (wanted != running_with or not capture.alive()):
+                await asyncio.to_thread(capture.stop)
+
+                with self.state.lock:
+                    self.state.mic_error = capture.snapshot()['error'] if wanted else ''
+                    self.state.mic = None
+
+                if wanted == running_with and wanted is not None:
+                    # Same settings, capture died: wait before retrying.
+                    await asyncio.sleep(MIC_RESTART_S)
+
+                capture = None
+
+            if wanted and not capture:
+                capture = mic.MicCapture(wanted[0], wanted[1], wanted[2], self.queue_voice)
+                running_with = wanted
+
+                with self.state.lock:
+                    self.state.mic = capture
+
+                capture.start()
+
+            if not wanted:
+                running_with = None
+
+                with self.state.lock:
+                    self.state.mic_error = ''
+
+            await asyncio.sleep(1)
+
     async def heartbeat(self):
         while True:
             await asyncio.sleep(HEARTBEAT_INTERVAL_S)
@@ -465,7 +597,11 @@ class Daemon:
             token = read_token()
 
             with self.state.lock:
-                changed = settings != self.state.settings or token != self.state.token
+                # Microphone settings are picked up by mic_loop; only relay
+                # settings need a new connection.
+                changed = token != self.state.token or any(
+                    settings[key] != self.state.settings[key] for key in ('enabled', 'upload_media', 'relay_url')
+                )
                 self.state.settings = settings
                 self.state.token = token
 
@@ -511,6 +647,7 @@ class Daemon:
     async def run(self):
         loop = asyncio.get_running_loop()
         daemon = self
+        self.loop = loop
 
         class Protocol(asyncio.DatagramProtocol):
             def datagram_received(self, data, addr):
@@ -519,7 +656,7 @@ class Daemon:
         await loop.create_datagram_endpoint(Protocol, local_addr=('127.0.0.1', UDP_PORT))
         log.info('listening for fppd on 127.0.0.1:%d', UDP_PORT)
 
-        await asyncio.gather(self.relay_loop(), self.watch_settings(), self.uploader())
+        await asyncio.gather(self.relay_loop(), self.watch_settings(), self.uploader(), self.mic_loop())
 
 
 # ---- blocking helpers (run in worker threads) ----------------------------------
