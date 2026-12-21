@@ -12,6 +12,8 @@ The small C++ part inside fppd sends position datagrams to 127.0.0.1:39117
 - uploads new or changed audio files from the Music folder to the relay;
 - when the microphone is turned on, captures the mixer's USB input and sends
   speech to the relay as Opus packets (see listen_sync_mic.py);
+- while line-announcement.sh plays an announcement, sends the same file to
+  listeners the same way (see listen_sync_announce.py);
 - writes a status file the plugin page reads.
 
 Started by scripts/postStart.sh through scripts/listen_sync_run.sh, which
@@ -33,6 +35,7 @@ import urllib.request
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
 
+import listen_sync_announce as announce
 import listen_sync_mic as mic
 
 PLUGIN = 'fpp-plugin-listen-sync'
@@ -67,6 +70,7 @@ RELAY_TIMEOUT_S = 300
 VOICE_STALE_MS = 2000
 VOICE_QUEUE_SIZE = 100
 MIC_RESTART_S = 5
+ANNOUNCE_CHECK_S = 0.25
 
 log = logging.getLogger('listen-sync')
 
@@ -197,6 +201,7 @@ class State:
         self.mic_error = ''
         self.voice_sent = 0
         self.voice_dropped = 0
+        self.announcer = None
 
     def snapshot(self):
         with self.lock:
@@ -216,6 +221,7 @@ class State:
                 'playlistItems': len(self.playlist_items),
                 'upload': dict(self.upload),
                 'mic': self.mic_snapshot(),
+                'announcement': self.announcer.snapshot() if self.announcer else None,
                 'updated': int(time.time()),
             }
 
@@ -252,6 +258,8 @@ class Daemon:
         self.upload_wanted = asyncio.Event()
         self.voice_queue = asyncio.Queue(maxsize=VOICE_QUEUE_SIZE)
         self.loop = None
+        self.announcer = announce.AnnouncementWatcher(self.queue_announcement)
+        self.state.announcer = self.announcer
 
     # -- datagrams from fppd ----------------------------------------------------
 
@@ -502,7 +510,18 @@ class Daemon:
                 self.state.voice_sent += 1
 
     def queue_voice(self, local_ms, flags, seq, frames):
-        """Called from the capture thread."""
+        """Called from the capture thread. Held back while an announcement is
+        sent, so listeners never get two talk spurts at once."""
+        if self.announcer.active:
+            return
+
+        self.queue_packet(local_ms, flags, seq, frames)
+
+    def queue_announcement(self, local_ms, flags, seq, frames):
+        """Called from the announcement thread."""
+        self.queue_packet(local_ms, flags, seq, frames)
+
+    def queue_packet(self, local_ms, flags, seq, frames):
         loop = self.loop
 
         if loop is None:
@@ -556,6 +575,18 @@ class Daemon:
                     self.state.mic_error = ''
 
             await asyncio.sleep(1)
+
+    async def announce_loop(self):
+        """Send announcements to listeners while line-announcement.sh plays them."""
+        await asyncio.to_thread(self.announcer.first_check)
+
+        while True:
+            try:
+                await asyncio.to_thread(self.announcer.check, self.state.settings['enabled'])
+            except Exception as error:  # noqa: BLE001 - never stop the daemon over an announcement
+                log.warning('announcement check: %s', error)
+
+            await asyncio.sleep(ANNOUNCE_CHECK_S)
 
     async def heartbeat(self):
         while True:
@@ -656,7 +687,7 @@ class Daemon:
         await loop.create_datagram_endpoint(Protocol, local_addr=('127.0.0.1', UDP_PORT))
         log.info('listening for fppd on 127.0.0.1:%d', UDP_PORT)
 
-        await asyncio.gather(self.relay_loop(), self.watch_settings(), self.uploader(), self.mic_loop())
+        await asyncio.gather(self.relay_loop(), self.watch_settings(), self.uploader(), self.mic_loop(), self.announce_loop())
 
 
 # ---- blocking helpers (run in worker threads) ----------------------------------

@@ -1,6 +1,7 @@
 # Changelog
 
 ## [NEXT_VERSION] - [UNRELEASED]
+* FEA: Announcements - While `line-announcement.sh` plays an announcement (admin Announcements tab or a playlist), send the same file to listeners as voice packets, so phones play it over the music. It starts once the script player is running, stops when the announcement is stopped, and holds back the microphone while it plays.
 * FEA: Microphone - Capture the mixer USB input with ffmpeg, detect speech with a level gate (threshold, 1.5 s hold, 300 ms pre-roll), encode it to Opus with the system libopus, and send it to the relay as binary packets stamped on the relay clock. Off until turned on in the plugin settings.
 * ENH: Status page - Add a Microphone section with capture state, input level, sending state, packet counts and settings for device, threshold and gain.
 * FEA: Sync - Send the FPP playback position from MultiSync to the Listen Sync relay over an outbound WebSocket, stamped on the relay clock with an NTP-style offset.
